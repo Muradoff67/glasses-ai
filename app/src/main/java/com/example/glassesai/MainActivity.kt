@@ -5,10 +5,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -47,6 +51,8 @@ class MainActivity : Activity() {
     private lateinit var tts: TextToSpeech
     private lateinit var audio: AudioManager
     private var session: MediaSession? = null
+    private var silentTrack: AudioTrack? = null
+    private var lastPress = 0L
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -85,6 +91,7 @@ class MainActivity : Activity() {
             override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
         })
 
+        startSilentAudio()
         setupHeadsetButton()
     }
 
@@ -110,6 +117,34 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
+    // Беззвучный звук по кругу: так Android считает наше приложение «играющим»
+    // и отдаёт ему кнопки гарнитуры
+    private fun startSilentAudio() {
+        val rate = 8000
+        val bytes = rate * 2
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(rate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .setBufferSizeInBytes(bytes)
+            .build()
+        track.write(ByteArray(bytes), 0, bytes)
+        track.setLoopPoints(0, rate, -1)
+        track.play()
+        silentTrack = track
+    }
+
     // Кнопка на гарнитуре/очках работает, пока приложение открыто
     private fun setupHeadsetButton() {
         session = MediaSession(this, "glasses-ai").apply {
@@ -117,13 +152,17 @@ class MainActivity : Activity() {
                 override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                     @Suppress("DEPRECATION")
                     val e = mediaButtonIntent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT)
-                    if (e?.action == KeyEvent.ACTION_DOWN) runOnUiThread { listen() }
+                    val now = SystemClock.elapsedRealtime()
+                    if (e?.action == KeyEvent.ACTION_DOWN && now - lastPress > 1500) {
+                        lastPress = now
+                        runOnUiThread { listen() }
+                    }
                     return true
                 }
             })
             setPlaybackState(
                 PlaybackState.Builder()
-                    .setActions(PlaybackState.ACTION_PLAY_PAUSE)
+                    .setActions(PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE)
                     .setState(PlaybackState.STATE_PLAYING, 0, 1f)
                     .build()
             )
@@ -191,6 +230,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        silentTrack?.release()
         session?.release()
         recognizer.destroy()
         tts.shutdown()
